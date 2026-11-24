@@ -87,10 +87,12 @@
   (P2020/SY02/documents/extraction_enseig_note.XLS), it is opened with libreoffice calc.
 
   =M-g g= is =consult-ripgrep=; that =.XLS= file is actually a tab-separated
-  text export, and =openwith-file-handler= matches it against the
-  =xlsx?= association because =string-match= ignores case, so visiting the
-  match launched =soffice=. In =init.el= (consult =:config=), the around
-  advice =consult-grep-without-openwith= let-binds =openwith-mode= to nil
-  for =consult-ripgrep=, =consult-grep= and =consult-git-grep=: a grep match
-  means the file is text, so it is visited in Emacs (preview included).
-  =find-file= elsewhere still goes through openwith.
+  text export, so it has matches, and previewing them while scrolling the
+  candidates went through =find-file-noselect=, where =openwith-file-handler=
+  matches it against the =xlsx?= association (=string-match= ignores case)
+  and launched =soffice=. In =init.el= (consult =:config=),
+  =(openwith-mode . nil)= is added to =consult-preview-variables=, which
+  consult binds only while opening a file for preview: the preview now shows
+  the file in Emacs and follows the selected candidate, for every consult
+  command with file preview. Selecting the candidate with =RET= still goes
+  through openwith.
