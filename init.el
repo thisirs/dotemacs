@@ -602,6 +602,17 @@ SY02, goes to the most recent semester that has it."
   :config
   (setopt consult-ripgrep-args (concat consult-ripgrep-args " --hidden" " --no-ignore-vcs"))
 
+  ;; A grep match means the file is text: visit it in Emacs, even when
+  ;; its extension is handed to an external program by openwith (e.g. a
+  ;; tab-separated export named .XLS).
+  (defun consult-grep-without-openwith (fn &rest args)
+    "Call FN with ARGS with `openwith-mode' disabled."
+    (defvar openwith-mode)
+    (let ((openwith-mode nil))
+      (apply fn args)))
+  (dolist (cmd '(consult-ripgrep consult-grep consult-git-grep))
+    (advice-add cmd :around #'consult-grep-without-openwith))
+
   (defvar consult-known-projects
     `(:narrow (?p . "Projects")
               :name "Projects"
