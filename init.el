@@ -186,7 +186,6 @@
                 (set var (change-base-dir (symbol-value var))))))
           vars)))
 
-(load (expand-file-name "personal.el" personal-emacs-directory) :noerror)
 
 ;; No confirmation when loading theme
 (setopt custom-safe-themes t)
@@ -3107,5 +3106,21 @@ is more than one or kill emacs if there is only one."
 (defun lower-frame-unless-commit ()
   (unless (and (boundp 'with-editor-mode) with-editor-mode)
     (lower-frame)))
+
+;; Private configuration, kept out of this repository: each file
+;; FEATURE.el in `personal-emacs-directory'/after/ is loaded right
+;; after FEATURE, so lazy loading is preserved.  Registered last so
+;; that it runs after the public `:config' blocks and can override
+;; them.
+(defun my/register-private-configs ()
+  "Load each after/FEATURE.el of `personal-emacs-directory' after FEATURE."
+  (let ((dir (expand-file-name "after" personal-emacs-directory)))
+    (when (file-directory-p dir)
+      (dolist (file (directory-files dir t "\\`[^.].*\\.el\\'"))
+        (let ((feature (intern (file-name-base file))))
+          (eval-after-load feature
+            (lambda () (load file nil 'nomessage))))))))
+
+(my/register-private-configs)
 
 ;;; init.el ends here
