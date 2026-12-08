@@ -454,7 +454,10 @@ child checkboxes."
   :if (on-zbook)
   ;; Local working repo with no upstream: nothing to update
   :ensure `(org-auto-archive :repo ,(expand-file-name "org-auto-archive" projects-directory) :pin t)
-  :hook (kill-emacs-hook . org-auto-archive-process-buffers)
+  :init
+  ;; Must run before `org-persist-write-all', which strips `:buffer' from
+  ;; cached Org elements, breaking any later `org-archive-subtree'.
+  (add-hook 'kill-emacs-hook #'org-auto-archive-process-buffers -90)
   :custom
   (org-auto-archive-plan
    '(("agenda.org" . ((subtree "External events")))
