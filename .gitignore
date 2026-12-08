@@ -10,3 +10,11 @@ tree-sitter/
 elpaca/
 
 Dockerfile
+
+# Runtime state written by Emacs and packages
+agent/
+auto-save-list/
+transient/
+url/
+recentf.eld
+org-caldav-backup.org
