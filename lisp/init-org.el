@@ -55,7 +55,7 @@
   ;; Archive subtrees by year
   (org-archive-location (format "%%s_archive_%s::" (format-time-string "%Y")))
 
-  (org-todo-keywords '((sequence "TODO" "|" "CANCELLED" "DONE")))
+  (org-todo-keywords '((sequence "TODO" "GO" "|" "CANCELLED" "DONE")))
 
   (org-use-fast-todo-selection t)
 

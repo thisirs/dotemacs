@@ -359,7 +359,7 @@ the entry at point, as `org-agenda-show-and-scroll-up' does."
 
   (defun org-ql-projects (&optional research)
     "Show the todos of every source in `org-ql-projects-sources'.
-Groups run Inbox, then the fixed groups in the order given, then the
+Groups run Claude (every GO entry), Inbox, then the fixed groups in the order given, then the
 projects, most recently active first.  Files tagged `noagenda' (via
 #+FILETAGS:) are skipped.
 
@@ -388,7 +388,10 @@ projects drop out."
                           `((path ,@(mapcar #'regexp-quote research-files))))))
           '(and (todo) (not (tags "noagenda"))))
         :title (and research "Research projects")
-        :super-groups (append (list (list :name "Inbox"
+        ;; GO: for Claude to do as soon as its command is run (/primer,
+        ;; /anki, /project), whatever the file; first, so it takes them
+        :super-groups (append (list (list :name "Claude" :todo "GO")
+                                    (list :name "Inbox"
                                           :file-path (mapcar #'regexp-quote inbox)))
                               (mapcar #'org-ql-projects--group-spec fixed)
                               (org-ql-projects--groups projects)))))
