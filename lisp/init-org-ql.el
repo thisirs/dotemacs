@@ -25,7 +25,8 @@ Each entry is (KIND ARG . PLIST), KIND being one of:
 
   (inbox FILE)      A loose todo file, shown in the \"Inbox\" group.
   (fixed DIR)       DIR's own todo.org, for housekeeping tasks of a
-                    directory that is not a project.  Shown in its own
+                    directory that is not a project.  Unlike for a
+                    project, todo.org files below DIR are not added.  Shown in its own
                     group after Inbox, in the order of this list.
   (project DIR)     A single project rooted at DIR.
   (projects DIR)    Every directory below DIR with a todo.org is a
@@ -38,13 +39,22 @@ Projects, from `project' or `projects' entries, are shown after the
 fixed groups, most recently active first.  Their PLIST can hold:
 
   :files LIST   Org files of the project, relative to its root and
-                possibly wildcards.  Defaults to (\"todo.org\").
+                possibly wildcards.  Defaults to (\"todo.org\").  Either
+                way, the todo.org files of its subdirectories are
+                added, see `org-ql-projects--nested-todos', except
+                those matching an `ignore' entry.
   :keep t       Show the project even with no open todo.
   :research t   Include it in the research view, see `org-ql-projects'.
+
+for `project' and `fixed' entries only:
+
+  :name STRING  Group header, instead of the directory's name.
 
 and for `projects' entries only:
 
   :git t        Only count directories that are Git repositories.
+                Such a repository is a project as soon as it has a
+                todo.org, at its root or in a subdirectory.
   :depth N      How many levels below DIR to look, 1 by default.
   :prefix t     Name projects \"DIR-NAME/SUB\" instead of \"SUB\".
 
@@ -60,32 +70,61 @@ listed, which is how a finished project with :keep goes away.")
              (let ((case-fold-search t))
                (re-search-forward "^#\\+FILETAGS:.*:closed:" nil t))))))
 
+  (defvar org-ql-projects-nested-depth 2
+    "How many levels below a project's root to look for todo.org files.
+See `org-ql-projects--nested-todos'.")
+
+  (defun org-ql-projects--nested-todos (root)
+    "The todo.org files in the subdirectories of project ROOT.
+For projects split into parts, such as a course into chapters, each
+with its own todo list.  The search goes at most
+`org-ql-projects-nested-depth' levels down, and skips hidden
+directories and Git repositories, which are projects of their own."
+    (let (files)
+      (named-let walk ((dir root) (depth org-ql-projects-nested-depth))
+        (when (> depth 0)
+          (dolist (sub (directory-files dir t "\\`[^.]"))
+            (when (and (file-directory-p sub)
+                       (not (file-exists-p (expand-file-name ".git" sub))))
+              (let ((todo (expand-file-name "todo.org" sub)))
+                (when (file-exists-p todo)
+                  (push todo files)))
+              (walk sub (1- depth))))))
+      (nreverse files)))
+
   (defun org-ql-projects--scan (dir depth git)
     "Project roots below DIR, at most DEPTH levels down.
-A directory is a project when it has a todo.org and, with GIT
-non-nil, is a Git repository.  The search does not descend into a
-project, nor into any Git repository."
+A directory is a project when it has a todo.org.  With GIT non-nil,
+it must also be a Git repository, and a todo.org in a subdirectory
+is enough (see `org-ql-projects--nested-todos').  The search does
+not descend into a project, nor into any Git repository."
     (when (file-directory-p dir)
       (mapcan (lambda (sub)
                 (let ((sub (file-name-as-directory sub)))
-                  (cond ((and (file-exists-p (expand-file-name "todo.org" sub))
-                              (or (not git) (file-exists-p (expand-file-name ".git" sub))))
+                  (cond ((if git
+                             (and (file-exists-p (expand-file-name ".git" sub))
+                                  (or (file-exists-p (expand-file-name "todo.org" sub))
+                                      (org-ql-projects--nested-todos sub)))
+                           (file-exists-p (expand-file-name "todo.org" sub)))
                          (list sub))
                         ((and (> depth 1)
                               (not (file-exists-p (expand-file-name ".git" sub))))
                          (org-ql-projects--scan sub (1- depth) git)))))
               (seq-filter #'file-directory-p (directory-files dir t "\\`[^.]")))))
 
-  (defun org-ql-projects--make (root name plist)
+  (defun org-ql-projects--make (root name plist &optional nested)
     "Project record for ROOT, displayed as NAME, with options PLIST.
 It is a plist with :root, :name, :files (existing absolute paths,
-see `org-ql-projects-sources'), :keep and :research."
+see `org-ql-projects-sources', then with NESTED non-nil the nested
+todo.org files), :keep and :research."
     (list :root root
           :name name
           :files (delete-dups
-                  (mapcan (lambda (file)
-                            (file-expand-wildcards (expand-file-name file root)))
-                          (or (plist-get plist :files) '("todo.org"))))
+                  (append
+                   (mapcan (lambda (file)
+                             (file-expand-wildcards (expand-file-name file root)))
+                           (or (plist-get plist :files) '("todo.org")))
+                   (and nested (org-ql-projects--nested-todos root))))
           :keep (plist-get plist :keep)
           :research (plist-get plist :research)))
 
@@ -102,7 +141,9 @@ with no existing file, ignored, or closed are left out."
             (pcase kind
               ((or 'project 'fixed)
                (push (org-ql-projects--make
-                      dir (file-name-nondirectory (directory-file-name dir)) plist)
+                      dir (or (plist-get plist :name)
+                              (file-name-nondirectory (directory-file-name dir)))
+                      plist (eq kind 'project))
                      projects))
               ('projects
                (let ((base (if (plist-get plist :prefix)
@@ -111,8 +152,14 @@ with no existing file, ignored, or closed are left out."
                  (dolist (root (org-ql-projects--scan dir (or (plist-get plist :depth) 1)
                                                       (plist-get plist :git)))
                    (push (org-ql-projects--make
-                          root (directory-file-name (substring root (length base))) plist)
+                          root (directory-file-name (substring root (length base)))
+                          plist t)
                          projects))))))))
+      (dolist (project projects)
+        (plist-put project :files
+                   (seq-remove (lambda (file)
+                                 (seq-some (lambda (re) (string-match-p re file)) ignore))
+                               (plist-get project :files))))
       (seq-filter (lambda (project)
                     (let ((root (plist-get project :root)))
                       (and (plist-get project :files)
@@ -171,6 +218,27 @@ the branch is ahead of and behind its upstream, after ↑ and ↓."
           (concat "  " (string-join (nreverse parts) " "))
         "")))
 
+  (defun org-ql-projects--label-item (item root)
+    "ITEM, prefixed with its subdirectory of project ROOT if it has one.
+So that the todos of a project's parts, such as a course's chapters,
+say which part they come from.  The prefix gets the properties of
+the text it is inserted before, so that commands acting on the item
+still work on it."
+    (let* ((marker (or (get-text-property 0 'org-marker item)
+                       (get-text-property 0 'org-hd-marker item)))
+           (file (and marker (buffer-file-name (marker-buffer marker))))
+           (dir (and file (directory-file-name
+                           (file-relative-name (file-name-directory file) root)))))
+      (if (or (null dir) (equal dir "."))
+          item
+        ;; After the indentation, so that labelled items stay aligned
+        ;; with the others.
+        (let ((indent (progn (string-match "\\` *" item) (match-end 0))))
+          (concat (substring item 0 indent)
+                  (apply #'propertize (format "[%s] " dir)
+                         (text-properties-at indent item))
+                  (substring item indent))))))
+
   (defun org-ql-projects--group-spec (project)
     "Super-group spec matching the org files of PROJECT, a project record.
 See `org-ql-projects--make'.  The group matches the files' full
@@ -186,7 +254,10 @@ saved buffer-locally, this survives refreshing the view.
 With :keep, the group is shown even with no todo: the name also
 carries the project's files as `org-ql-projects-keep', which tells
 `org-ql-projects--add-placeholders' to feed the group a placeholder
-item, and the group matches that item too."
+item, and the group matches that item too.
+
+Items from a subdirectory's todo.org are labelled with it, see
+`org-ql-projects--label-item'."
     (let ((root (plist-get project :root))
           (files (plist-get project :files))
           (keep (plist-get project :keep)))
@@ -198,7 +269,9 @@ item, and the group matches that item too."
                                'mouse-face 'highlight
                                'follow-link t
                                'help-echo (format "mouse-1: Dired %s" root))
-             :file-path (mapcar #'regexp-quote files))
+             :file-path (mapcar #'regexp-quote files)
+             ;; A form, which `org-super-agenda' wraps in a lambda of `it'.
+             :transformer `(org-ql-projects--label-item it ,root))
        (when keep
          ;; A quoted lambda, not a closure: `org-super-agenda' names
          ;; :pred groups by pattern-matching on `(lambda . ,_)'.
