@@ -3115,9 +3115,11 @@ is more than one or kill emacs if there is only one."
 
 ;; Private configuration, kept out of this repository: each file
 ;; FEATURE.el in `personal-emacs-directory'/after/ is loaded right
-;; after FEATURE, so lazy loading is preserved.  Registered last so
-;; that it runs after the public `:config' blocks and can override
-;; them.
+;; after FEATURE, so lazy loading is preserved.  Registered once
+;; elpaca has processed its queues, so that it runs after the public
+;; `:config' blocks and can override them: elpaca only evaluates the
+;; `use-package' forms then, and `eval-after-load' runs its forms in
+;; registration order.
 (defun my/register-private-configs ()
   "Load each after/FEATURE.el of `personal-emacs-directory' after FEATURE."
   (let ((dir (expand-file-name "after" personal-emacs-directory)))
@@ -3127,6 +3129,6 @@ is more than one or kill emacs if there is only one."
           (eval-after-load feature
             (lambda () (load file nil 'nomessage))))))))
 
-(my/register-private-configs)
+(add-hook 'elpaca-after-init-hook #'my/register-private-configs)
 
 ;;; init.el ends here
