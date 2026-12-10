@@ -246,7 +246,7 @@ paths rather than the root prefix, so a project nested inside
 another cannot swallow its items.
 
 The group name carries the root as the text property
-`org-ql-projects-root'.  `org-super-agenda--make-agenda-header'
+`org-ql-projects-root', and the files as `org-ql-projects-files'.  `org-super-agenda--make-agenda-header'
 copies the name's properties onto the header line, which is what
 `org-ql-projects-dired' reads.  Since the super-group specs are
 saved buffer-locally, this survives refreshing the view.
@@ -265,6 +265,7 @@ Items from a subdirectory's todo.org are labelled with it, see
        (list :name (propertize (concat (plist-get project :name)
                                        (org-ql-projects--git-status root))
                                'org-ql-projects-root root
+                               'org-ql-projects-files files
                                'org-ql-projects-keep (and keep files)
                                'mouse-face 'highlight
                                'follow-link t
@@ -357,6 +358,115 @@ the entry at point, as `org-agenda-show-and-scroll-up' does."
         (display-buffer (dired-noselect root))
       (call-interactively #'org-agenda-show-and-scroll-up)))
 
+  ;; Claude sessions, in tmux through claude-p.  Its pane lookup and
+  ;; launcher are internal, but they are exactly what is needed here.
+  (declare-function claude-p--tmux-claude-pane-at "claude-p")
+  (declare-function claude-p--tmux-show-window "claude-p")
+  (declare-function claude-p--tmux-claude "claude-p")
+  (declare-function claude-p--raise-terminal "claude-p")
+
+  (defun org-ql-projects--item-file ()
+    "File of the agenda item at point, or nil."
+    (when-let* ((marker (or (org-get-at-bol 'org-marker)
+                            (org-get-at-bol 'org-hd-marker)))
+                (buffer (marker-buffer marker)))
+      (buffer-file-name buffer)))
+
+  (defun org-ql-projects--root-at-point ()
+    "Project root of the header or item at point.
+For an item, which carries no root, the enclosing Git repository of
+its file, or else the file's directory."
+    (or (org-get-at-bol 'org-ql-projects-root)
+        (when-let* ((file (org-ql-projects--item-file)))
+          (expand-file-name
+           (or (locate-dominating-file file ".git")
+               (file-name-directory file))))
+        (user-error "No project or item on this line")))
+
+  (defun org-ql-projects--claude (root)
+    "Go to the Claude session of project ROOT, or start one.
+A tmux pane running `claude' in ROOT is brought up; otherwise a new
+tmux window starts it there."
+    (require 'claude-p)
+    (if-let* ((window (claude-p--tmux-claude-pane-at root)))
+        (progn (claude-p--tmux-show-window window)
+               (claude-p--raise-terminal))
+      (claude-p--tmux-claude root)))
+
+  (defun org-ql-projects--go-entries (files)
+    "The GO entries of FILES, as \"FILE:LINE\" strings."
+    (org-ql-select files '(todo "GO")
+      :action (lambda ()
+                (format "%s:%d" (buffer-file-name) (line-number-at-pos)))))
+
+  (defun org-ql-projects--claude-go (dir entries)
+    "Have a new Claude session in DIR do the GO ENTRIES, with /go.
+ENTRIES are \"FILE:LINE\" strings, or (\"all\").  The session is
+always a new tmux window: one already running in DIR may be busy."
+    (require 'claude-p)
+    (unless entries
+      (user-error "No GO entry"))
+    (claude-p--tmux-claude dir (concat "/go " (string-join entries " "))))
+
+  (defun org-ql-projects-claude ()
+    "Go to the Claude session of the project of the item at point.
+See `org-ql-projects--claude' and `org-ql-projects--root-at-point'.
+On a header, the [claude] button does the same."
+    (interactive)
+    (org-ql-projects--claude (org-ql-projects--root-at-point)))
+
+  (defun org-ql-projects-claude-go ()
+    "Have a new Claude session do the GO item at point.
+From its project's root, see `org-ql-projects--root-at-point'.  On a
+header, the [go] button does the project's GO entries."
+    (interactive)
+    (let ((marker (or (org-get-at-bol 'org-marker)
+                      (org-get-at-bol 'org-hd-marker)
+                      (user-error "No item on this line")))
+          (root (org-ql-projects--root-at-point)))
+      (org-ql-projects--claude-go
+       root
+       (org-with-point-at marker
+         (unless (equal (org-get-todo-state) "GO")
+           (user-error "Not a GO entry"))
+         (list (format "%s:%d" (buffer-file-name) (line-number-at-pos)))))))
+
+  (defun org-ql-projects--header-buttons (fn name)
+    "Add Claude buttons to the header FN makes of group NAME.
+Around `org-super-agenda--make-agenda-header', which gives the whole
+header the properties of NAME's first character, so the buttons
+cannot be part of NAME: they are appended, with their own keymap.  A
+project header gets [claude] (see `org-ql-projects--claude') and, if
+the project has GO entries, [go N]; the \"Claude\" header gets
+[go all]."
+    (let ((header (funcall fn name))
+          (root (and (stringp name) (get-text-property 0 'org-ql-projects-root name)))
+          (button (lambda (label help action)
+                    (propertize (buttonize label (lambda (_) (funcall action)) nil help)
+                                'face 'button))))
+      (cond
+       ((and (stringp name) (get-text-property 0 'org-ql-projects-go name))
+        (concat header "  "
+                (funcall button "[go all]" "Have a new Claude session do every GO entry"
+                         (lambda () (org-ql-projects--claude-go personal-directory '("all"))))))
+       (root
+        (let* ((files (get-text-property 0 'org-ql-projects-files name))
+               (entries (org-ql-projects--go-entries files)))
+          (concat header "  "
+                  (funcall button "[claude]" (format "Claude session in %s" root)
+                           (lambda () (org-ql-projects--claude root)))
+                  (when entries
+                    (concat " "
+                            (funcall button (format "[go %d]" (length entries))
+                                     "Have a new Claude session do this project's GO entries"
+                                     ;; Again on click: the lines may have moved.
+                                     (lambda ()
+                                       (org-ql-projects--claude-go
+                                        root (org-ql-projects--go-entries files)))))))))
+       (t header))))
+
+  (advice-add 'org-super-agenda--make-agenda-header :around #'org-ql-projects--header-buttons)
+
   (defun org-ql-projects (&optional research)
     "Show the todos of every source in `org-ql-projects-sources'.
 Groups run Claude (every GO entry), Inbox, then the fixed groups in the order given, then the
@@ -390,7 +500,8 @@ projects drop out."
         :title (and research "Research projects")
         ;; GO: for Claude to do as soon as its command is run (/primer,
         ;; /anki, /project), whatever the file; first, so it takes them
-        :super-groups (append (list (list :name "Claude" :todo "GO")
+        :super-groups (append (list (list :name (propertize "Claude" 'org-ql-projects-go t)
+                                          :todo "GO")
                                     (list :name "Inbox"
                                           :file-path (mapcar #'regexp-quote inbox)))
                               (mapcar #'org-ql-projects--group-spec fixed)
@@ -411,6 +522,10 @@ projects drop out."
   (define-key org-ql-view-map [mouse-2] #'org-ql-projects-dired-mouse)
   ;; Like C-o in Dired or a compilation buffer: show, don't select.
   (define-key org-ql-view-map (kbd "C-o") #'org-ql-projects-display)
+  ;; Claude, for an item; on a header, it has buttons instead (see
+  ;; `org-ql-projects--header-buttons').
+  (define-key org-ql-view-map (kbd "C-c C-j") #'org-ql-projects-claude)
+  (define-key org-ql-view-map (kbd "C-c C-g") #'org-ql-projects-claude-go)
 
   ;; A function view is `call-interactively'd by `org-ql-view', so
   ;; register the command itself rather than duplicating its file list
