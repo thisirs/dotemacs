@@ -219,10 +219,15 @@ the branch is ahead of and behind its upstream, after ↑ and ↓."
         "")))
 
   (defun org-ql-projects--subdir-label (file root)
-    "\"[SUBDIR] \" if FILE is in a subdirectory of project ROOT, else \"\"."
+    "\"[SUBDIR] \" if FILE is in a subdirectory of project ROOT, else \"\".
+Always \"\" for `personal-directory', the root of the Inbox group,
+whose files are not the parts of a project."
     (let ((dir (directory-file-name
                 (file-relative-name (file-name-directory file) root))))
-      (if (equal dir ".") "" (format "[%s] " dir))))
+      (if (or (equal dir ".")
+              (file-equal-p root personal-directory))
+          ""
+        (format "[%s] " dir))))
 
   (defun org-ql-projects--label-item (item root)
     "ITEM, prefixed with its subdirectory of project ROOT if it has one.
@@ -318,6 +323,18 @@ Items from a subdirectory's todo.org are labelled with it, see
          (list :pred `(lambda (item)
                         (equal (get-text-property 0 'org-ql-projects-placeholder item)
                                ,root)))))))
+
+  (defun org-ql-projects--inbox-group-spec (files)
+    "Super-group spec of the Inbox, matching FILES.
+Like a project's (see `org-ql-projects--group-spec'), with
+`personal-directory' as root, so that the group has the [claude],
+[do marked] and [do all] buttons."
+    (let ((root (expand-file-name personal-directory)))
+      (list :name (propertize "Inbox" 'org-ql-projects-root root
+                              'mouse-face 'highlight 'follow-link t
+                              'help-echo (format "mouse-1: Dired %s" root))
+            :file-path (mapcar #'regexp-quote files)
+            :transformer `(org-ql-projects--label-item it ,root))))
 
   (defun org-ql-projects--placeholder (root)
     "Agenda line standing in for the missing todos of project ROOT.
@@ -425,6 +442,11 @@ the entry at point, as `org-agenda-show-and-scroll-up' does."
   (declare-function claude-p--tmux-claude-pane-at "claude-p")
   (declare-function claude-p--tmux-show-window "claude-p")
   (declare-function claude-p--tmux-claude "claude-p")
+  (defvar claude-p-scratch-claude-directory)
+  (defvar claude-p-scratch-claude-model)
+  (defvar claude-p-tmux-executable)
+  (defvar claude-p-executable)
+  (declare-function claude-p--claude-has-history-p "claude-p")
   (declare-function claude-p--raise-terminal "claude-p")
 
   (defun org-ql-projects--item-file ()
@@ -491,14 +513,54 @@ CLOSED timestamp and a body line saying what was done.  If one cannot be \
 done, say why and leave it as it is."
     "What Claude is asked by default about the items sent to it.")
 
+  (defun org-ql-projects--scratch-claude (prompt)
+    "Give PROMPT to the long-lived scratch Claude session (\"n S\").
+If a tmux pane runs `claude' in `claude-p-scratch-claude-directory',
+PROMPT is pasted into it and submitted, and its window brought up;
+otherwise a new tmux window starts that session with PROMPT, as
+`claude-p-scratch-claude' would, continuing the directory's last
+conversation if it has one."
+    (require 'claude-p)
+    (unless (claude-p--tmux-server-running-p)
+      (user-error "claude-p: no tmux server running"))
+    (let* ((dir (file-name-as-directory
+                 (expand-file-name claude-p-scratch-claude-directory)))
+           (window (and (file-directory-p dir)
+                        (claude-p--tmux-claude-pane-at dir))))
+      (if window
+          (let ((file (make-temp-file "org-ql-scratch-" nil ".txt" prompt)))
+            (unwind-protect
+                (progn
+                  (call-process claude-p-tmux-executable nil nil nil
+                                "load-buffer" "-b" "org-ql-scratch" file)
+                  (call-process claude-p-tmux-executable nil nil nil
+                                "paste-buffer" "-p" "-d" "-b" "org-ql-scratch"
+                                "-t" window)
+                  (call-process claude-p-tmux-executable nil nil nil
+                                "send-keys" "-t" window "Enter"))
+              (delete-file file))
+            (claude-p--tmux-show-window window))
+        (claude-p--check-executable claude-p-executable)
+        (unless (file-directory-p (expand-file-name ".git" dir))
+          (make-directory dir t)
+          (call-process "git" nil nil nil "init" "-q" dir))
+        (apply #'start-process "claude-p-tmux" nil claude-p-tmux-executable
+               "new-window" "-n" "scratch" "-c" dir claude-p-executable
+               "--model" claude-p-scratch-claude-model
+               (append (and (claude-p--claude-has-history-p dir) '("--continue"))
+                       (list prompt))))
+      (claude-p--raise-terminal)))
+
   (defun org-ql-projects--send-items (items &optional instruction)
     "Send ITEMS, a list of (MARKER . ROOT), to a new Claude session.
 They go as \"FILE:LINE heading\" references, for Claude to read from
 the files, after INSTRUCTION or `org-ql-projects--do-instruction'.
 
 The session starts in the items' project root if they share one, in
-`personal-directory' otherwise; always a new tmux window, as one
-already running there may be busy.  The items' org buffers are saved
+`personal-directory' otherwise.  For the latter, the Inbox's root, the
+prompt goes to the long-lived scratch session instead, see
+`org-ql-projects--scratch-claude'.  Otherwise it is always a new tmux
+window, as one already running there may be busy.  The items' org buffers are saved
 first, so that Claude reads what the view shows.  The items sent are
 unmarked, the other marks are left alone."
     (require 'claude-p)
@@ -512,11 +574,14 @@ unmarked, the other marks are left alone."
                       (format "- %s:%d %s" (buffer-file-name) (line-number-at-pos)
                               (substring-no-properties (org-get-heading t t t t)))))
                   markers)))
-      (claude-p--tmux-claude
-       dir
-       (concat (or instruction org-ql-projects--do-instruction)
-               "\n\nThe items (file:line heading):\n"
-               (string-join refs "\n")))
+      (let ((prompt (concat (or instruction org-ql-projects--do-instruction)
+                            "\n\nThe items (file:line heading):\n"
+                            (string-join refs "\n"))))
+        (if (file-equal-p dir personal-directory)
+            ;; The Inbox's items belong to no project: the long-lived
+            ;; scratch session ("n S"), rather than the whole tree.
+            (org-ql-projects--scratch-claude prompt)
+          (claude-p--tmux-claude dir prompt)))
       (save-excursion
         (goto-char (point-min))
         (while (not (eobp))
@@ -680,8 +745,7 @@ projects drop out."
                           `((path ,@(mapcar #'regexp-quote research-files))))))
           '(and (todo) (not (tags "noagenda"))))
         :title (and research "Research projects")
-        :super-groups (append (list (list :name "Inbox"
-                                          :file-path (mapcar #'regexp-quote inbox)))
+        :super-groups (append (list (org-ql-projects--inbox-group-spec inbox))
                               (mapcar #'org-ql-projects--group-spec fixed)
                               (org-ql-projects--groups projects)))))
 
