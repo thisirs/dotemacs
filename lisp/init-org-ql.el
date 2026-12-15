@@ -513,6 +513,43 @@ CLOSED timestamp and a body line saying what was done.  If one cannot be \
 done, say why and leave it as it is."
     "What Claude is asked by default about the items sent to it.")
 
+  (defun org-ql-projects--claude-pane-at (dir)
+    "Id of a tmux pane running `claude' in DIR, or nil.
+Like `claude-p--tmux-claude-pane-at', but the pane rather than its
+window: a prompt pasted into a window goes to its active pane, which
+need not be the Claude one when the window is split."
+    (let ((dir (directory-file-name (file-truename dir))))
+      (with-temp-buffer
+        (when (zerop (call-process
+                      claude-p-tmux-executable nil t nil "list-panes" "-a" "-F"
+                      "#{pane_id}\t#{pane_current_command}\t#{pane_current_path}"))
+          (seq-some (lambda (line)
+                      (pcase (split-string line "\t")
+                        (`(,pane "claude" ,path)
+                         (and (equal (directory-file-name path) dir) pane))))
+                    (split-string (buffer-string) "\n" t))))))
+
+  (defun org-ql-projects--paste-to-claude (pane prompt)
+    "Paste PROMPT into the Claude session of tmux PANE, submit it, show it.
+It goes as a bracketed paste, so that its newlines do not submit it
+piecemeal.  A session busy with a turn queues it for after that turn."
+    (let ((file (make-temp-file "org-ql-claude-" nil ".txt")))
+      (unwind-protect
+          (let ((coding-system-for-write 'utf-8-unix))
+            (write-region prompt nil file nil 'silent)
+            (call-process claude-p-tmux-executable nil nil nil
+                          "load-buffer" "-b" "org-ql-claude" file)
+            (call-process claude-p-tmux-executable nil nil nil
+                          "paste-buffer" "-p" "-d" "-b" "org-ql-claude"
+                          "-t" pane)
+            ;; Let Claude take the paste in before the Enter that submits it
+            (sleep-for 0.2)
+            (call-process claude-p-tmux-executable nil nil nil
+                          "send-keys" "-t" pane "Enter"))
+        (delete-file file))
+      (claude-p--tmux-show-window pane)
+      (claude-p--raise-terminal)))
+
   (defun org-ql-projects--scratch-claude (prompt)
     "Give PROMPT to the long-lived scratch Claude session (\"n S\").
 If a tmux pane runs `claude' in `claude-p-scratch-claude-directory',
@@ -525,21 +562,10 @@ conversation if it has one."
       (user-error "claude-p: no tmux server running"))
     (let* ((dir (file-name-as-directory
                  (expand-file-name claude-p-scratch-claude-directory)))
-           (window (and (file-directory-p dir)
-                        (claude-p--tmux-claude-pane-at dir))))
-      (if window
-          (let ((file (make-temp-file "org-ql-scratch-" nil ".txt" prompt)))
-            (unwind-protect
-                (progn
-                  (call-process claude-p-tmux-executable nil nil nil
-                                "load-buffer" "-b" "org-ql-scratch" file)
-                  (call-process claude-p-tmux-executable nil nil nil
-                                "paste-buffer" "-p" "-d" "-b" "org-ql-scratch"
-                                "-t" window)
-                  (call-process claude-p-tmux-executable nil nil nil
-                                "send-keys" "-t" window "Enter"))
-              (delete-file file))
-            (claude-p--tmux-show-window window))
+           (pane (and (file-directory-p dir)
+                      (org-ql-projects--claude-pane-at dir))))
+      (if pane
+          (org-ql-projects--paste-to-claude pane prompt)
         (claude-p--check-executable claude-p-executable)
         (unless (file-directory-p (expand-file-name ".git" dir))
           (make-directory dir t)
@@ -548,19 +574,21 @@ conversation if it has one."
                "new-window" "-n" "scratch" "-c" dir claude-p-executable
                "--model" claude-p-scratch-claude-model
                (append (and (claude-p--claude-has-history-p dir) '("--continue"))
-                       (list prompt))))
-      (claude-p--raise-terminal)))
+                       (list prompt)))
+        (claude-p--raise-terminal))))
 
   (defun org-ql-projects--send-items (items &optional instruction)
-    "Send ITEMS, a list of (MARKER . ROOT), to a new Claude session.
+    "Send ITEMS, a list of (MARKER . ROOT), to a Claude session.
 They go as \"FILE:LINE heading\" references, for Claude to read from
 the files, after INSTRUCTION or `org-ql-projects--do-instruction'.
 
 The session starts in the items' project root if they share one, in
 `personal-directory' otherwise.  For the latter, the Inbox's root, the
 prompt goes to the long-lived scratch session instead, see
-`org-ql-projects--scratch-claude'.  Otherwise it is always a new tmux
-window, as one already running there may be busy.  The items' org buffers are saved
+`org-ql-projects--scratch-claude'.  Otherwise a tmux pane already
+running `claude' in that root gets the prompt, pasted and submitted
+(queued after its current turn if it is busy), and a new tmux window
+starts one only if there is none.  The items' org buffers are saved
 first, so that Claude reads what the view shows.  The items sent are
 unmarked, the other marks are left alone."
     (require 'claude-p)
@@ -581,7 +609,10 @@ unmarked, the other marks are left alone."
             ;; The Inbox's items belong to no project: the long-lived
             ;; scratch session ("n S"), rather than the whole tree.
             (org-ql-projects--scratch-claude prompt)
-          (claude-p--tmux-claude dir prompt)))
+          (if-let* (((claude-p--tmux-server-running-p))
+                    (pane (org-ql-projects--claude-pane-at dir)))
+              (org-ql-projects--paste-to-claude pane prompt)
+            (claude-p--tmux-claude dir prompt))))
       (save-excursion
         (goto-char (point-min))
         (while (not (eobp))
@@ -593,7 +624,7 @@ unmarked, the other marks are left alone."
                (if (cdr items) "s" "") (abbreviate-file-name dir))))
 
   (defun org-ql-projects-claude-send (&optional instruction)
-    "Send the selected items to a new Claude session, to do them.
+    "Send the selected items to a Claude session of their project, to do them.
 The items are the bulk-marked ones, or those in the region, or the
 one at point (see `org-ql-projects--selected-items').  With a prefix
 argument, INSTRUCTION is read and sent instead, to discuss or sort
@@ -620,7 +651,7 @@ With MARKED non-nil, only the bulk-marked ones."
       (nreverse items)))
 
   (defun org-ql-projects--do-group (root marked)
-    "Have a new Claude session do the items of project ROOT's group.
+    "Have a Claude session do the items of project ROOT's group.
 All of them, or with MARKED non-nil the bulk-marked ones."
     (org-ql-projects--send-items
      (or (org-ql-projects--group-items root marked)
@@ -675,11 +706,11 @@ on a project's items are below them, see
 See `org-ql-projects--do-group'."
     (concat "  "
             (org-ql-projects--button
-             "[do marked]" "Have a new Claude session do this project's marked items"
+             "[do marked]" "Have a Claude session do this project's marked items"
              (lambda () (org-ql-projects--do-group root t)))
             " "
             (org-ql-projects--button
-             "[do all]" "Have a new Claude session do all this project's items"
+             "[do all]" "Have a Claude session do all this project's items"
              (lambda () (org-ql-projects--do-group root nil)))))
 
   (defun org-ql-projects--add-footers (fn &rest args)

@@ -96,3 +96,13 @@
   the file in Emacs and follows the selected candidate, for every consult
   command with file preview. Selecting the candidate with =RET= still goes
   through openwith.
+* DONE org-ql's "do marked" should try to reuse already existing tmux pane on same project
+  CLOSED: [2026-12-15 mar. 16:06]
+  In =lisp/init-org-ql.el=, =org-ql-projects--send-items= (used by [do
+  marked], [do all] and =C-c RET=) now looks for a tmux pane running
+  =claude= in the project root (=org-ql-projects--claude-pane-at=) and
+  pastes the prompt into it as a bracketed paste, then submits it; a busy
+  session queues it for after its turn.  A new tmux window is started only
+  when no such pane exists.  The paste, shared with the scratch session in
+  =org-ql-projects--paste-to-claude=, now targets the pane id rather than
+  its window, so a split window does not get the prompt in the wrong pane.
