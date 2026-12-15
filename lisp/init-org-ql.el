@@ -703,15 +703,40 @@ on a project's items are below them, see
 
   (defun org-ql-projects--footer (root)
     "Line of buttons acting on the items of project ROOT's group.
-See `org-ql-projects--do-group'."
-    (concat "  "
-            (org-ql-projects--button
-             "[do marked]" "Have a Claude session do this project's marked items"
-             (lambda () (org-ql-projects--do-group root t)))
-            " "
-            (org-ql-projects--button
-             "[do all]" "Have a Claude session do all this project's items"
-             (lambda () (org-ql-projects--do-group root nil)))))
+See `org-ql-projects--do-group'.  The whole line carries ROOT as
+`org-ql-projects-footer', see `org-ql-projects--mark-to-footer'."
+    (propertize
+     (concat "  "
+             (org-ql-projects--button
+              "[do marked]" "Have a Claude session do this project's marked items"
+              (lambda () (org-ql-projects--do-group root t)))
+             " "
+             (org-ql-projects--button
+              "[do all]" "Have a Claude session do all this project's items"
+              (lambda () (org-ql-projects--do-group root nil))))
+     'org-ql-projects-footer root))
+
+  (defun org-ql-projects--mark-to-footer (fn &optional arg)
+    "Stop at the group's footer after marking its last item.
+Around `org-agenda-bulk-mark', which moves on to the next item, in
+the next group after a group's last one: point goes instead to the
+group's [do marked] button, to act on the items just marked.  Only
+for a single item marked, ARG nil or 1 and no active region."
+    (let ((root (and (memq arg '(nil 1))
+                     (not (use-region-p))
+                     (org-get-at-bol 'org-ql-projects-item-root))))
+      (funcall fn arg)
+      (when (and root
+                 (not (equal (org-get-at-bol 'org-ql-projects-item-root) root)))
+        (when-let* ((footer (save-excursion
+                              (when-let* ((match (text-property-search-backward
+                                                  'org-ql-projects-footer root t)))
+                                (prop-match-beginning match)))))
+          (goto-char footer)
+          (when-let* ((button (next-button (line-beginning-position) t)))
+            (goto-char button))))))
+
+  (advice-add 'org-agenda-bulk-mark :around #'org-ql-projects--mark-to-footer)
 
   (defun org-ql-projects--add-footers (fn &rest args)
     "Add a footer of buttons after the items of each project group.
