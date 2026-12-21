@@ -770,6 +770,8 @@ pass it by, as they do headers."
 
   (advice-add 'org-super-agenda--make-agenda-header :around #'org-ql-projects--header-buttons)
 
+  (defvar auto-insert)
+
   (defun org-ql-projects (&optional research)
     "Show the todos of every source in `org-ql-projects-sources'.
 Groups run Inbox, then the fixed groups in the order given, then the
@@ -789,7 +791,10 @@ projects drop out."
            (research-files (mapcan (lambda (project)
                                      (and (plist-get project :research)
                                           (copy-sequence (plist-get project :files))))
-                                   projects)))
+                                   projects))
+           ;; org-ql visits every file, and an empty todo.org would
+           ;; otherwise prompt for an auto-insert template.
+           (auto-insert nil))
       (org-ql-search (delete-dups (append inbox
                                           (mapcan (lambda (project)
                                                     (copy-sequence (plist-get project :files)))
