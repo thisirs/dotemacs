@@ -94,6 +94,50 @@
 
   (advice-add 'org-read-date-display :around #'org-read-date-display-advice)
 
+  (defun org-read-date-normalize-french (ans)
+    "Rewrite the French date ANS into something `org-read-date' understands.
+Accents are removed because `parse-time-string' only accepts a-z,
+D/M[/Y] is swapped into the M/D[/Y] that Org expects, and a leading
+relative date such as \"demain\" or \"dans 3 jours\" becomes +N.
+A weekday followed by a date, as in \"jeudi 14 janvier\", is dropped
+because Org would otherwise let it override the date."
+    (let ((case-fold-search t)
+          (ans (replace-regexp-in-string
+                "[\u0300-\u036f]" "" (ucs-normalize-NFD-string ans))))
+      (setq ans (replace-regexp-in-string "\\_<1er\\_>" "1" ans))
+      ;; Leave ISO dates alone: once the calendar cursor has moved,
+      ;; `org-read-date' appends its date to the input, so "jeudi"
+      ;; arrives as "jeudi 2026-12-30".
+      (when (string-match
+             (concat "\\`[ \t]*" (regexp-opt (mapcar #'car parse-time-weekdays) t)
+                     "[.,]?[ \t]+\\([0-9]+[ \t]+"
+                     (regexp-opt (mapcar #'car parse-time-months)) "\\_>"
+                     "\\|[0-9]+/[0-9]\\|[0-9]+\\.[ \t]*[0-9]+\\.\\)")
+             ans)
+        (setq ans (substring ans (match-beginning 2))))
+      (cond
+       ((string-match "\\`[ \t]*\\(0?[1-9]\\|[12][0-9]\\|3[01]\\)/\\(0?[1-9]\\|1[012]\\)\\(/[0-9]+\\)?\\([^/0-9]\\|\\'\\)" ans)
+        (replace-match "\\2/\\1\\3\\4" t nil ans))
+       ((string-match "\\`[ \t]*dans[ \t]+\\([0-9]+\\)[ \t]*\\(heure\\|jour\\|semaine\\|mois\\|an\\)\\(?:nee\\)?s?\\_>" ans)
+        (let ((unit (cdr (assoc (downcase (match-string 2 ans))
+                                '(("heure" . "h") ("jour" . "d") ("semaine" . "w")
+                                  ("mois" . "m") ("an" . "y"))))))
+          (replace-match (concat "+" (match-string 1 ans) unit) t t ans)))
+       ((string-match "\\`[ \t]*\\(apres[- ]demain\\|demain\\|aujourd['’]hui\\|hier\\)\\_>" ans)
+        (let ((delta (pcase (downcase (match-string 1 ans))
+                       ("demain" "+1") ("hier" "-1")
+                       ((pred (string-prefix-p "apres")) "+2")
+                       (_ "+0"))))
+          (replace-match delta t t ans)))
+       (t ans))))
+
+  ;; Also used by the live preview, which thus stays consistent
+  (defun org-read-date-analyze-advice (args)
+    (cons (org-read-date-normalize-french (car args)) (cdr args)))
+
+  (require 'ucs-normalize)
+  (advice-add 'org-read-date-analyze :filter-args #'org-read-date-analyze-advice)
+
   ;; Set org id locations
   (setq org-id-locations-file "~/SynologyDrive/Sylvain/Org/.org-id-locations")
 
@@ -626,6 +670,7 @@ this with to-do items than with projects or headings."
                 '(("janv" . 1)
                   ("jan" . 1)
                   ("févr" . 2)
+                  ("fevr" . 2)
                   ("fév" . 2)
                   ("fev" . 2)
                   ("mar" . 3)
@@ -644,6 +689,7 @@ this with to-do items than with projects or headings."
                   ("dec" . 12)
                   ("janvier" . 1)
                   ("février" . 2)
+                  ("fevrier" . 2)
                   ("mars" . 3)
                   ("avril" . 4)
                   ("juin" . 6)
@@ -653,7 +699,8 @@ this with to-do items than with projects or headings."
                   ("septembre" . 9)
                   ("octobre" . 10)
                   ("novembre" . 11)
-                  ("décembre" . 12))))
+                  ("décembre" . 12)
+                  ("decembre" . 12))))
 
   (setq parse-time-weekdays
         (append parse-time-weekdays
